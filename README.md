@@ -7,7 +7,6 @@ Watsonx Orchestrate On prem deployment runbook based on Techzone Openshift envir
 - **Purpose**: Step-by-step installation guide for WatsonX Orchestrate on OpenShift
 - **Target Platform**: Red Hat OpenShift Container Platform
 - **CPD Version**: 5.3.1
-- **Last Updated**: 2026-03-12
 
 ---
 
@@ -488,10 +487,6 @@ cpd-cli manage case-download \
 --operator_ns=${PROJECT_CPD_INST_OPERATORS} \
 --cluster_resources=true
 
-# Download case files without cluster resources
-cpd-cli manage case-download \
---components=${COMPONENTS} \
---release=${VERSION}
 ```
 
 **Expected Output**: Case files downloaded to workspace
