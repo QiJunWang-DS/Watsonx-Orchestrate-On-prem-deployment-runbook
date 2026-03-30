@@ -177,6 +177,8 @@ vi ~/cpd_vars.sh
 Add the following content (adjust values for your environment):
 
 [itzuser@itz-t1idi0-helper-1 ~]$ cat cpd_vars.sh 
+
+```
 #===============================================================================
 # IBM Software Hub installation variables
 #===============================================================================
@@ -290,6 +292,10 @@ export OLM_UTILS_IMAGE=icr.io/cpopen/cpd/olm-utils-v4:${VERSION}
 export COMPONENTS=ibm-licensing,cpfs,cpd_platform,watsonx_orchestrate
 # export COMPONENTS_TO_SKIP=<component-ID-1>,<component-ID-2>
 # export IMAGE_GROUPS=<image-group-1>,<image-group-2>
+
+```
+
+
 [itzuser@itz-t1idi0-helper-1 ~]$ 
 
 
