@@ -1160,7 +1160,7 @@ cpd-cli manage collect-logs \
 ## After WXO installation:
 
 
-### 1. Apply hotfix.
+### 1. Apply hotfix: https://www.ibm.com/support/pages/node/7263409.
 ### 2. Create an instance of WXO from software hub.
 ### 3. Register WatsonX Models FROM IBM cloud.
 
