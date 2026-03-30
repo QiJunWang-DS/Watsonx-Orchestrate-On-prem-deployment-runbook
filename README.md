@@ -248,7 +248,7 @@ export STG_CLASS_FILE=nfs
 # IBM Entitled Registry
 # ------------------------------------------------------------------------------
 
-export IBM_ENTITLEMENT_KEY=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJJQk0gTWFya2V0cGxhY2UiLCJpYXQiOjE3NDg0NDY1MTAsImp0aSI6IjdhYTdmZGM0Mjk2MDRiMzhiNWU0NTcwZDk4YzdiODk2In0.PQlrHO5nZbfpHXZevlt15nfYYCSHikN9WCRN9r6bvYw
+export IBM_ENTITLEMENT_KEY=<>
 
 
 # ------------------------------------------------------------------------------
