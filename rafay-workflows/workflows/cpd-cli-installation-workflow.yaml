@@ -1,0 +1,260 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: cpd-cli-installation-workflow
+  description: Install and configure CPD CLI tools
+spec:
+  tasks:
+    # Task 1: Download CPD CLI
+    - name: download-cpd-cli
+      description: Download CPD CLI package
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Downloading CPD CLI ==="
+        
+        cd ${WORK_DIR}
+        
+        # Check if already downloaded
+        if [ -f "${CPD_CLI_PACKAGE}" ]; then
+          echo "✓ CPD CLI package already exists"
+        else
+          echo "Downloading CPD CLI ${CPD_CLI_VERSION}..."
+          
+          # Download from IBM
+          # Note: This requires IBM credentials or entitlement key
+          wget --user=cp --password=${IBM_ENTITLEMENT_KEY} \
+            https://github.com/IBM/cpd-cli/releases/download/v${CPD_CLI_VERSION}/${CPD_CLI_PACKAGE} \
+            || curl -u cp:${IBM_ENTITLEMENT_KEY} -LO \
+            https://github.com/IBM/cpd-cli/releases/download/v${CPD_CLI_VERSION}/${CPD_CLI_PACKAGE}
+          
+          echo "✓ CPD CLI downloaded"
+        fi
+        
+        ls -lh ${CPD_CLI_PACKAGE}
+      continueOnError: false
+      
+    # Task 2: Extract CPD CLI
+    - name: extract-cpd-cli
+      description: Extract CPD CLI package
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Extracting CPD CLI ==="
+        
+        cd ${WORK_DIR}
+        
+        # Extract the package
+        tar -xzf ${CPD_CLI_PACKAGE}
+        
+        echo "✓ CPD CLI extracted"
+        ls -la cpd-cli-linux-*
+      continueOnError: false
+      
+    # Task 3: Install CPD CLI
+    - name: install-cpd-cli
+      description: Install CPD CLI to system path
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Installing CPD CLI ==="
+        
+        cd ${WORK_DIR}
+        
+        # Move to /usr/local/bin
+        sudo cp cpd-cli-linux-*/cpd-cli /usr/local/bin/
+        sudo chmod +x /usr/local/bin/cpd-cli
+        
+        # Create symlink for easier access
+        sudo ln -sf /usr/local/bin/cpd-cli /usr/bin/cpd-cli 2>/dev/null || true
+        
+        echo "✓ CPD CLI installed"
+        
+        # Verify installation
+        cpd-cli version
+      continueOnError: false
+      
+    # Task 4: Configure CPD CLI
+    - name: configure-cpd-cli
+      description: Configure CPD CLI settings
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Configuring CPD CLI ==="
+        
+        # Set CPD CLI workspace
+        export CPD_CLI_MANAGE_WORKSPACE=${CPD_CLI_WORKSPACE}
+        
+        # Create configuration directory
+        mkdir -p ~/.cpd-cli
+        
+        # Create CPD CLI config file
+        cat > ~/.cpd-cli/config.yaml <<EOF
+        workspace: ${CPD_CLI_WORKSPACE}
+        log_level: ${LOG_LEVEL}
+        timeout: ${COMMAND_TIMEOUT}
+        EOF
+        
+        echo "✓ CPD CLI configured"
+        cat ~/.cpd-cli/config.yaml
+      continueOnError: false
+      
+    # Task 5: Setup OLM Utils container
+    - name: setup-olm-utils
+      description: Pull and setup OLM Utils container
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Setting up OLM Utils Container ==="
+        
+        # Login to IBM Container Registry
+        echo ${IBM_ENTITLEMENT_KEY} | podman login -u cp --password-stdin cp.icr.io
+        echo ${IBM_ENTITLEMENT_KEY} | podman login -u cp --password-stdin icr.io
+        
+        # Pull OLM Utils image
+        podman pull ${OLM_UTILS_IMAGE}
+        
+        echo "✓ OLM Utils image pulled"
+        podman images | grep olm-utils
+      continueOnError: false
+      
+    # Task 6: Create OLM Utils container
+    - name: create-olm-utils-container
+      description: Create persistent OLM Utils container
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Creating OLM Utils Container ==="
+        
+        # Remove existing container if present
+        podman rm -f olm-utils-play-v4 2>/dev/null || true
+        
+        # Create the container
+        podman run -d \
+          --name olm-utils-play-v4 \
+          -v ${CPD_CLI_WORKSPACE}:${CPD_CLI_WORKSPACE}:z \
+          -v ${CPD_CLI_WORKSPACE}/olm-utils-workspace:/tmp:z \
+          --security-opt label=disable \
+          ${OLM_UTILS_IMAGE} \
+          sleep infinity
+        
+        echo "✓ OLM Utils container created"
+        
+        # Verify container is running
+        podman ps | grep olm-utils-play-v4
+      continueOnError: false
+      
+    # Task 7: Test CPD CLI with OLM Utils
+    - name: test-cpd-cli
+      description: Test CPD CLI functionality
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Testing CPD CLI ==="
+        
+        # Test CPD CLI version
+        cpd-cli version
+        
+        # Test CPD CLI manage commands
+        cpd-cli manage --help
+        
+        # Test OLM Utils container
+        podman exec olm-utils-play-v4 ls -la /tmp/work
+        
+        echo "✓ CPD CLI tests passed"
+      continueOnError: false
+      
+    # Task 8: Create CPD variables script
+    - name: create-cpd-vars-script
+      description: Create environment variables script
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Creating CPD Variables Script ==="
+        
+        cat > ${WORK_DIR}/cpd_vars.sh <<'EOFVARS'
+        #!/bin/bash
+        
+        # CPD Version
+        export VERSION=${VERSION}
+        
+        # OpenShift Configuration
+        export OCP_URL=${OCP_URL}
+        export OCP_USERNAME=${OCP_USERNAME}
+        export OCP_PASSWORD=${OCP_PASSWORD}
+        export SERVER_ARGUMENTS="--server=${OCP_URL}"
+        export LOGIN_ARGUMENTS="--username=${OCP_USERNAME} --password=${OCP_PASSWORD}"
+        export CPDM_OC_LOGIN="cpd-cli manage login-to-ocp ${SERVER_ARGUMENTS} ${LOGIN_ARGUMENTS}"
+        export OC_LOGIN="oc login ${SERVER_ARGUMENTS} ${LOGIN_ARGUMENTS}"
+        
+        # Projects
+        export PROJECT_LICENSE_SERVICE=${PROJECT_LICENSE_SERVICE}
+        export PROJECT_SCHEDULING_SERVICE=${PROJECT_SCHEDULING_SERVICE}
+        export PROJECT_PRIVILEGED_MONITORING_SERVICE=${PROJECT_PRIVILEGED_MONITORING_SERVICE}
+        export PROJECT_CPD_INST_OPERATORS=${PROJECT_CPD_INST_OPERATORS}
+        export PROJECT_CPD_INST_OPERANDS=${PROJECT_CPD_INST_OPERANDS}
+        
+        # Storage
+        export STG_CLASS_BLOCK=${STG_CLASS_BLOCK}
+        export STG_CLASS_FILE=${STG_CLASS_FILE}
+        
+        # IBM Entitled Registry
+        export IBM_ENTITLEMENT_KEY=${IBM_ENTITLEMENT_KEY}
+        
+        # Image pull configuration
+        export IMAGE_PULL_SECRET=${IMAGE_PULL_SECRET}
+        export IMAGE_PULL_CREDENTIALS=$(echo -n "cp:$IBM_ENTITLEMENT_KEY" | base64 -w 0)
+        export IMAGE_PULL_PREFIX=${IMAGE_PULL_PREFIX}
+        
+        # OLM Utils
+        export OLM_UTILS_IMAGE=${OLM_UTILS_IMAGE}
+        
+        # Components
+        export COMPONENTS=${COMPONENTS}
+        
+        # NooBaa
+        export NOOBAA_ACCOUNT_CREDENTIALS_SECRET=${NOOBAA_ACCOUNT_CREDENTIALS_SECRET}
+        export NOOBAA_ACCOUNT_CERTIFICATE_SECRET=${NOOBAA_ACCOUNT_CERTIFICATE_SECRET}
+        
+        echo "CPD environment variables loaded"
+        EOFVARS
+        
+        chmod +x ${WORK_DIR}/cpd_vars.sh
+        
+        echo "✓ CPD variables script created"
+        echo "Source with: source ${WORK_DIR}/cpd_vars.sh"
+      continueOnError: false
+      
+  # Workflow completion
+  onComplete:
+    - name: summary
+      type: shell
+      script: |
+        #!/bin/bash
+        echo "=========================================="
+        echo "CPD CLI Installation Complete"
+        echo "=========================================="
+        echo "CPD CLI Version: $(cpd-cli version)"
+        echo "OLM Utils Container: Running"
+        echo "Variables Script: ${WORK_DIR}/cpd_vars.sh"
+        echo "=========================================="
+        echo "Next step: Environment Setup"
+        echo "=========================================="
+
+# Made with Bob

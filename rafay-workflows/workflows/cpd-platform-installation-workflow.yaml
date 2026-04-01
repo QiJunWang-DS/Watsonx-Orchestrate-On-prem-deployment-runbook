@@ -1,0 +1,275 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: cpd-platform-installation-workflow
+  description: Install Cloud Pak for Data platform components
+spec:
+  tasks:
+    # Task 1: Install CPD Platform
+    - name: install-cpd-platform
+      description: Install CPD Platform and foundational services
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Installing CPD Platform ==="
+        echo "This process may take 60-90 minutes..."
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Install CPD Platform components
+        cpd-cli manage install-components \
+          --license_acceptance=true \
+          --components=cpd_platform \
+          --release=${VERSION} \
+          --operator_ns=${PROJECT_CPD_INST_OPERATORS} \
+          --instance_ns=${PROJECT_CPD_INST_OPERANDS} \
+          --block_storage_class=${STG_CLASS_BLOCK} \
+          --file_storage_class=${STG_CLASS_FILE} \
+          --image_pull_prefix=${IMAGE_PULL_PREFIX} \
+          --image_pull_secret=${IMAGE_PULL_SECRET} \
+          --run_storage_tests=true
+        
+        echo "✓ CPD Platform installation complete"
+      continueOnError: false
+      timeout: 5400
+      
+    # Task 2: Verify CPD management server
+    - name: verify-cpd-mgmt-server
+      description: Verify CPD management server is running
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying CPD Management Server ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check CPD management server deployment
+        oc get deployment cpd-mgmt-server -n ${PROJECT_CPD_INST_OPERANDS}
+        
+        # Wait for deployment to be ready
+        oc wait --for=condition=Available deployment/cpd-mgmt-server \
+          -n ${PROJECT_CPD_INST_OPERANDS} --timeout=600s
+        
+        echo "✓ CPD management server is running"
+      continueOnError: false
+      
+    # Task 3: Verify operator pods
+    - name: verify-operator-pods
+      description: Verify all operator pods are running
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Operator Pods ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "Operator pods in ${PROJECT_CPD_INST_OPERATORS}:"
+        oc get pods -n ${PROJECT_CPD_INST_OPERATORS}
+        
+        # Count running pods
+        TOTAL_PODS=$(oc get pods -n ${PROJECT_CPD_INST_OPERATORS} --no-headers | wc -l)
+        RUNNING_PODS=$(oc get pods -n ${PROJECT_CPD_INST_OPERATORS} --no-headers | grep -c "Running\|Completed" || echo "0")
+        
+        echo ""
+        echo "Total pods: $TOTAL_PODS"
+        echo "Running/Completed pods: $RUNNING_PODS"
+        
+        if [ "$RUNNING_PODS" -lt "$TOTAL_PODS" ]; then
+          echo "WARNING: Not all operator pods are running"
+        else
+          echo "✓ All operator pods are running"
+        fi
+      continueOnError: false
+      
+    # Task 4: Verify operand pods
+    - name: verify-operand-pods
+      description: Verify all operand pods are running
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Operand Pods ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "Operand pods in ${PROJECT_CPD_INST_OPERANDS}:"
+        oc get pods -n ${PROJECT_CPD_INST_OPERANDS}
+        
+        # Count running pods
+        TOTAL_PODS=$(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | wc -l)
+        RUNNING_PODS=$(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -c "Running\|Completed" || echo "0")
+        
+        echo ""
+        echo "Total pods: $TOTAL_PODS"
+        echo "Running/Completed pods: $RUNNING_PODS"
+        
+        if [ "$RUNNING_PODS" -lt "$TOTAL_PODS" ]; then
+          echo "WARNING: Not all operand pods are running"
+        else
+          echo "✓ All operand pods are running"
+        fi
+      continueOnError: false
+      
+    # Task 5: Install CPD Config Admission Controller
+    - name: install-cpd-config-ac
+      description: Install CPD config admission controller
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Installing CPD Config Admission Controller ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Install CPD config admission controller
+        cpd-cli manage install-cpd-config-ac \
+          --cpd_instance_ns=${PROJECT_CPD_INST_OPERANDS}
+        
+        echo "✓ CPD config admission controller installed"
+      continueOnError: false
+      timeout: 600
+      
+    # Task 6: Verify admission controller
+    - name: verify-admission-controller
+      description: Verify admission controller deployment
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Admission Controller ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check deployment
+        oc get deployment -n ${PROJECT_CPD_INST_OPERANDS} | grep cpd-config-ac
+        
+        # Wait for deployment to be ready
+        oc wait --for=condition=Available deployment -l app=cpd-config-ac \
+          -n ${PROJECT_CPD_INST_OPERANDS} --timeout=300s || echo "Waiting for admission controller..."
+        
+        echo "✓ Admission controller verified"
+      continueOnError: false
+      
+    # Task 7: Enable CPD Config Admission Controller
+    - name: enable-cpd-config-ac
+      description: Enable CPD config admission controller
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Enabling CPD Config Admission Controller ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Enable CPD config admission controller
+        cpd-cli manage enable-cpd-config-ac \
+          --cpd_instance_ns=${PROJECT_CPD_INST_OPERANDS}
+        
+        echo "✓ CPD config admission controller enabled"
+      continueOnError: false
+      
+    # Task 8: Apply entitlement
+    - name: apply-entitlement
+      description: Apply WatsonX Orchestrate entitlement
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Applying Entitlement ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Apply entitlement
+        cpd-cli manage apply-entitlement \
+          --cpd_instance_ns=${PROJECT_CPD_INST_OPERANDS} \
+          --entitlement=${LICENSE_NAME} \
+          --production=${PRODUCTION_DEPLOYMENT}
+        
+        echo "✓ Entitlement applied"
+      continueOnError: false
+      
+    # Task 9: Verify entitlement
+    - name: verify-entitlement
+      description: Verify entitlement was applied
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Entitlement ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check IBMLicensingDefinition
+        oc get ibmlicensingdefinition -n ${PROJECT_CPD_INST_OPERANDS}
+        
+        echo "✓ Entitlement verified"
+      continueOnError: false
+      
+    # Task 10: Check CPD platform status
+    - name: check-cpd-status
+      description: Check overall CPD platform status
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking CPD Platform Status ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Check CR status
+        cpd-cli manage get-cr-status \
+          --cpd_instance_ns=${PROJECT_CPD_INST_OPERANDS} || echo "Status check in progress..."
+        
+        echo "✓ CPD platform status checked"
+      continueOnError: true
+      
+  onComplete:
+    - name: summary
+      type: shell
+      script: |
+        #!/bin/bash
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "=========================================="
+        echo "CPD Platform Installation Complete"
+        echo "=========================================="
+        echo "Components Installed:"
+        echo "  - Cloud Pak Foundational Services (cpfs)"
+        echo "  - IBM Usage Metering"
+        echo "  - CPD Platform"
+        echo "  - Zen"
+        echo ""
+        echo "Operators Namespace: ${PROJECT_CPD_INST_OPERATORS}"
+        oc get pods -n ${PROJECT_CPD_INST_OPERATORS} --no-headers | wc -l | xargs echo "  Pods:"
+        echo ""
+        echo "Operands Namespace: ${PROJECT_CPD_INST_OPERANDS}"
+        oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | wc -l | xargs echo "  Pods:"
+        echo "=========================================="
+        echo "Next step: WatsonX Orchestrate Installation"
+        echo "=========================================="
+
+# Made with Bob

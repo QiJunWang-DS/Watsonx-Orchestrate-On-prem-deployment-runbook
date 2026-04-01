@@ -1,0 +1,72 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: watsonx-deployment-config
+  namespace: rafay-system
+data:
+  # CPD Version
+  VERSION: "5.3.1"
+  
+  # OpenShift Configuration
+  OCP_URL: "https://api.cluster.example.com:6443"
+  OCP_USERNAME: "kubeadmin"
+  
+  # Projects/Namespaces
+  PROJECT_LICENSE_SERVICE: "ibm-licensing"
+  PROJECT_SCHEDULING_SERVICE: "ibm-cpd-scheduler"
+  PROJECT_PRIVILEGED_MONITORING_SERVICE: "ibm-cpd-privileged"
+  PROJECT_CPD_INST_OPERATORS: "ibm-cpd-operators"
+  PROJECT_CPD_INST_OPERANDS: "ibm-cpd-operands"
+  PROJECT_KNATIVE_EVENTS: "ibm-knative-events"
+  
+  # Storage Classes
+  STG_CLASS_BLOCK: "ocs-storagecluster-ceph-rbd"
+  STG_CLASS_FILE: "nfs"
+  
+  # Image Configuration
+  IMAGE_PULL_SECRET: "image-pull-secret"
+  IMAGE_PULL_PREFIX: "icr.io"
+  
+  # OLM Utils Image
+  OLM_UTILS_IMAGE: "icr.io/cpopen/cpd/olm-utils-v4:5.3.1"
+  
+  # Components to Install
+  COMPONENTS: "ibm-licensing,cpfs,cpd_platform,watsonx_orchestrate"
+  
+  # NooBaa Configuration
+  NOOBAA_ACCOUNT_CREDENTIALS_SECRET: "noobaa-admin"
+  NOOBAA_ACCOUNT_CERTIFICATE_SECRET: "noobaa-s3-serving-cert"
+  
+  # License Configuration
+  LICENSE_NAME: "watsonx-orchestrate"
+  PRODUCTION_DEPLOYMENT: "false"
+  
+  # CPD CLI Configuration
+  CPD_CLI_VERSION: "14.3.1"
+  CPD_CLI_PACKAGE: "cpd-cli-linux-EE-14.3.1.tgz"
+  
+  # Installation Mode
+  WATSONX_INSTALL_MODE: "agentic_assistant"
+  
+  # Timeout Settings (in seconds)
+  COMMAND_TIMEOUT: "3600"
+  PLATFORM_INSTALL_TIMEOUT: "5400"
+  WATSONX_INSTALL_TIMEOUT: "7200"
+  
+  # Retry Configuration
+  MAX_RETRIES: "3"
+  RETRY_DELAY: "60"
+  
+  # System Configuration
+  USER_MAX_NAMESPACES: "15000"
+  
+  # Helper Node Configuration
+  HELPER_NODE_USER: "itzuser"
+  WORK_DIR: "/home/itzuser"
+  CPD_CLI_WORKSPACE: "/home/itzuser/cpd-cli-workspace"
+  
+  # Logging
+  LOG_LEVEL: "INFO"
+  LOG_DIR: "/var/log/watsonx-deployment"
+
+# Made with Bob

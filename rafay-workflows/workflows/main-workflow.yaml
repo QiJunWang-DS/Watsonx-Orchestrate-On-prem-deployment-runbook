@@ -1,0 +1,130 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: watsonx-orchestrate-deployment
+  description: Complete deployment workflow for IBM WatsonX Orchestrate on OpenShift
+  version: 1.0.0
+spec:
+  # Workflow configuration
+  timeout: 14400  # 4 hours timeout
+  retryPolicy:
+    maxRetries: 2
+    backoffMultiplier: 2
+  
+  # Environment variables from config
+  envFrom:
+    - configMapRef:
+        name: watsonx-deployment-config
+    - secretRef:
+        name: watsonx-deployment-secrets
+  
+  # Workflow stages
+  stages:
+    # Stage 1: Pre-flight checks and system preparation
+    - name: system-preparation
+      description: Prepare the helper node and verify prerequisites
+      workflow: system-preparation-workflow.yaml
+      continueOnError: false
+      
+    # Stage 2: CPD CLI installation
+    - name: cpd-cli-installation
+      description: Install and configure CPD CLI tools
+      workflow: cpd-cli-installation-workflow.yaml
+      dependsOn:
+        - system-preparation
+      continueOnError: false
+      
+    # Stage 3: Environment setup
+    - name: environment-setup
+      description: Configure environment variables and OpenShift login
+      workflow: environment-setup-workflow.yaml
+      dependsOn:
+        - cpd-cli-installation
+      continueOnError: false
+      
+    # Stage 4: Cluster components installation
+    - name: cluster-components
+      description: Install cluster-wide components and services
+      workflow: cluster-components-workflow.yaml
+      dependsOn:
+        - environment-setup
+      continueOnError: false
+      
+    # Stage 5: Knative eventing setup
+    - name: knative-eventing
+      description: Deploy Knative Eventing and IBM Events Operator
+      workflow: knative-eventing-workflow.yaml
+      dependsOn:
+        - cluster-components
+      continueOnError: false
+      
+    # Stage 6: Project and namespace creation
+    - name: project-creation
+      description: Create CPD operator and operand projects
+      workflow: project-creation-workflow.yaml
+      dependsOn:
+        - knative-eventing
+      continueOnError: false
+      
+    # Stage 7: Storage configuration
+    - name: storage-configuration
+      description: Configure NooBaa and MCG for components
+      workflow: storage-configuration-workflow.yaml
+      dependsOn:
+        - project-creation
+      continueOnError: false
+      
+    # Stage 8: Operator installation
+    - name: operator-installation
+      description: Install IBM Events Operator for CPD instance
+      workflow: operator-installation-workflow.yaml
+      dependsOn:
+        - storage-configuration
+      continueOnError: false
+      
+    # Stage 9: CPD Platform installation
+    - name: cpd-platform-installation
+      description: Install Cloud Pak for Data platform
+      workflow: cpd-platform-installation-workflow.yaml
+      dependsOn:
+        - operator-installation
+      continueOnError: false
+      timeout: 5400  # 90 minutes
+      
+    # Stage 10: WatsonX Orchestrate installation
+    - name: watsonx-orchestrate-installation
+      description: Install WatsonX Orchestrate and Watson Assistant
+      workflow: watsonx-orchestrate-installation-workflow.yaml
+      dependsOn:
+        - cpd-platform-installation
+      continueOnError: false
+      timeout: 7200  # 120 minutes
+      
+    # Stage 11: Post-installation configuration
+    - name: post-installation
+      description: Verify installation and retrieve access credentials
+      workflow: post-installation-workflow.yaml
+      dependsOn:
+        - watsonx-orchestrate-installation
+      continueOnError: false
+  
+  # Notification configuration
+  notifications:
+    onSuccess:
+      - type: email
+        recipients: ["admin@example.com"]
+        subject: "WatsonX Orchestrate Deployment Successful"
+    onFailure:
+      - type: email
+        recipients: ["admin@example.com"]
+        subject: "WatsonX Orchestrate Deployment Failed"
+      - type: slack
+        channel: "#deployments"
+        message: "WatsonX Orchestrate deployment failed. Check logs for details."
+  
+  # Logging configuration
+  logging:
+    level: INFO
+    destination: /var/log/rafay/watsonx-deployment.log
+
+# Made with Bob

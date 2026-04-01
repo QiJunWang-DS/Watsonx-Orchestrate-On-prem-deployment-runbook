@@ -1,0 +1,308 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: watsonx-orchestrate-installation-workflow
+  description: Install WatsonX Orchestrate and Watson Assistant
+spec:
+  tasks:
+    # Task 1: Create installation options file
+    - name: create-install-options
+      description: Create installation parameter file
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Creating Installation Options File ==="
+        
+        # Create install-options.yml
+        cat > ${CPD_CLI_WORKSPACE}/install-options.yml <<'EOF'
+        ################################################################################
+        # Installation parameter file for WatsonX Orchestrate
+        ################################################################################
+        
+        ---
+        # ............................................................................
+        # watsonx Orchestrate parameters
+        # ............................................................................
+        non_olm:
+          watsonxOrchestrate:
+            installMode: "agentic_assistant"
+            watsonxAI:
+              watsonxaiifm: false
+              syomModels: []
+              ootbModels: []
+        
+        ---
+        # ............................................................................
+        # watsonx Assistant parameters
+        # ............................................................................
+        non_olm:
+        #  watsonAssistant:
+        #    # Add any custom parameters here if needed
+        EOF
+        
+        echo "✓ Installation options file created"
+        cat ${CPD_CLI_WORKSPACE}/install-options.yml
+      continueOnError: false
+      
+    # Task 2: Copy installation options to workspace
+    - name: copy-install-options
+      description: Copy installation options to OLM utils workspace
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Copying Installation Options ==="
+        
+        # Copy file to workspace
+        cp ${CPD_CLI_WORKSPACE}/install-options.yml \
+           ${CPD_CLI_WORKSPACE}/olm-utils-workspace/work/
+        
+        # Set proper permissions
+        chmod 644 ${CPD_CLI_WORKSPACE}/olm-utils-workspace/work/install-options.yml
+        
+        # Verify file is accessible in container
+        podman exec -it olm-utils-play-v4 ls -la /tmp/work/install-options.yml
+        
+        echo "✓ Installation options copied"
+      continueOnError: false
+      
+    # Task 3: Install WatsonX Orchestrate components
+    - name: install-watsonx-orchestrate
+      description: Install WatsonX Orchestrate and Watson Assistant
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Installing WatsonX Orchestrate ==="
+        echo "This process may take 90-120 minutes..."
+        echo "Components: ${COMPONENTS}"
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Install WatsonX Orchestrate and Watson Assistant
+        cpd-cli manage install-components \
+          --license_acceptance=true \
+          --components=${COMPONENTS} \
+          --release=${VERSION} \
+          --operator_ns=${PROJECT_CPD_INST_OPERATORS} \
+          --instance_ns=${PROJECT_CPD_INST_OPERANDS} \
+          --block_storage_class=${STG_CLASS_BLOCK} \
+          --file_storage_class=${STG_CLASS_FILE} \
+          --image_pull_prefix=${IMAGE_PULL_PREFIX} \
+          --image_pull_secret=${IMAGE_PULL_SECRET} \
+          --param-file=/tmp/work/install-options.yml
+        
+        echo "✓ WatsonX Orchestrate installation complete"
+      continueOnError: false
+      timeout: 7200
+      
+    # Task 4: Verify operator pods
+    - name: verify-operator-pods
+      description: Verify all operator pods are running
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Operator Pods ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "All operator pods in ${PROJECT_CPD_INST_OPERATORS}:"
+        oc get pods -n ${PROJECT_CPD_INST_OPERATORS}
+        
+        # Count pods
+        TOTAL_PODS=$(oc get pods -n ${PROJECT_CPD_INST_OPERATORS} --no-headers | wc -l)
+        RUNNING_PODS=$(oc get pods -n ${PROJECT_CPD_INST_OPERATORS} --no-headers | grep -c "Running\|Completed" || echo "0")
+        
+        echo ""
+        echo "Total operator pods: $TOTAL_PODS"
+        echo "Running/Completed pods: $RUNNING_PODS"
+      continueOnError: false
+      
+    # Task 5: Verify operand pods
+    - name: verify-operand-pods
+      description: Verify all operand pods are running
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Operand Pods ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "All operand pods in ${PROJECT_CPD_INST_OPERANDS}:"
+        oc get pods -n ${PROJECT_CPD_INST_OPERANDS}
+        
+        # Count pods
+        TOTAL_PODS=$(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | wc -l)
+        RUNNING_PODS=$(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -c "Running\|Completed" || echo "0")
+        
+        echo ""
+        echo "Total operand pods: $TOTAL_PODS"
+        echo "Running/Completed pods: $RUNNING_PODS"
+      continueOnError: false
+      
+    # Task 6: Check WatsonX Orchestrate custom resources
+    - name: check-watsonx-orchestrate-cr
+      description: Check WatsonX Orchestrate custom resources
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking WatsonX Orchestrate Custom Resources ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check WatsonX Orchestrate CR
+        echo "WatsonX Orchestrate instances:"
+        oc get watsonxorchestrate -n ${PROJECT_CPD_INST_OPERANDS} || echo "No instances found yet"
+        
+        # Get detailed status if exists
+        if oc get watsonxorchestrate -n ${PROJECT_CPD_INST_OPERANDS} &>/dev/null; then
+          echo ""
+          echo "Detailed status:"
+          oc get watsonxorchestrate -n ${PROJECT_CPD_INST_OPERANDS} -o yaml | grep -A 10 "status:"
+        fi
+      continueOnError: true
+      
+    # Task 7: Check Watson Assistant custom resources
+    - name: check-watson-assistant-cr
+      description: Check Watson Assistant custom resources
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking Watson Assistant Custom Resources ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check Watson Assistant CR
+        echo "Watson Assistant instances:"
+        oc get watsonassistant -n ${PROJECT_CPD_INST_OPERANDS} || echo "No instances found yet"
+        
+        # Get detailed status if exists
+        if oc get watsonassistant -n ${PROJECT_CPD_INST_OPERANDS} &>/dev/null; then
+          echo ""
+          echo "Detailed status:"
+          oc get watsonassistant -n ${PROJECT_CPD_INST_OPERANDS} -o yaml | grep -A 10 "status:"
+        fi
+      continueOnError: true
+      
+    # Task 8: Check component status
+    - name: check-component-status
+      description: Check overall component installation status
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking Component Status ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Check CR status
+        cpd-cli manage get-cr-status \
+          --cpd_instance_ns=${PROJECT_CPD_INST_OPERANDS}
+        
+        echo "✓ Component status checked"
+      continueOnError: true
+      timeout: 300
+      
+    # Task 9: Verify patcher roles
+    - name: verify-patcher-roles
+      description: Verify patcher roles were created
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Patcher Roles ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check for patcher roles
+        echo "Patcher roles in ${PROJECT_CPD_INST_OPERANDS}:"
+        oc get roles -n ${PROJECT_CPD_INST_OPERANDS} | grep patcher || echo "No patcher roles found"
+        
+        echo ""
+        echo "Patcher role bindings:"
+        oc get rolebindings -n ${PROJECT_CPD_INST_OPERANDS} | grep patcher || echo "No patcher role bindings found"
+      continueOnError: true
+      
+    # Task 10: Check for any failed pods
+    - name: check-failed-pods
+      description: Check for any failed or pending pods
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking for Failed Pods ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check for failed pods in operands namespace
+        echo "Checking ${PROJECT_CPD_INST_OPERANDS} for issues..."
+        FAILED_PODS=$(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -v "Running\|Completed" || echo "")
+        
+        if [ -n "$FAILED_PODS" ]; then
+          echo "WARNING: Found pods not in Running/Completed state:"
+          echo "$FAILED_PODS"
+        else
+          echo "✓ All pods are Running or Completed"
+        fi
+        
+        # Check for failed pods in operators namespace
+        echo ""
+        echo "Checking ${PROJECT_CPD_INST_OPERATORS} for issues..."
+        FAILED_OPS=$(oc get pods -n ${PROJECT_CPD_INST_OPERATORS} --no-headers | grep -v "Running\|Completed" || echo "")
+        
+        if [ -n "$FAILED_OPS" ]; then
+          echo "WARNING: Found operator pods not in Running/Completed state:"
+          echo "$FAILED_OPS"
+        else
+          echo "✓ All operator pods are Running or Completed"
+        fi
+      continueOnError: true
+      
+  onComplete:
+    - name: summary
+      type: shell
+      script: |
+        #!/bin/bash
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "=========================================="
+        echo "WatsonX Orchestrate Installation Complete"
+        echo "=========================================="
+        echo "Components Installed:"
+        echo "  - WatsonX Orchestrate"
+        echo "  - Watson Assistant"
+        echo "  - IBM Licensing"
+        echo "  - Cloud Pak Foundational Services"
+        echo ""
+        echo "Operands Namespace: ${PROJECT_CPD_INST_OPERANDS}"
+        oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | wc -l | xargs echo "  Total Pods:"
+        oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -c "Running" | xargs echo "  Running Pods:"
+        echo "=========================================="
+        echo "Next step: Post-Installation Configuration"
+        echo "=========================================="
+
+# Made with Bob

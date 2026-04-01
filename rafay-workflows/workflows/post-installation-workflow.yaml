@@ -1,0 +1,337 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: post-installation-workflow
+  description: Post-installation verification and configuration
+spec:
+  tasks:
+    # Task 1: Get CPD Console URL
+    - name: get-cpd-console-url
+      description: Retrieve CPD console URL
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Getting CPD Console URL ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Get the CPD route
+        CPD_URL=$(oc get route cpd -n ${PROJECT_CPD_INST_OPERANDS} -o jsonpath='{.spec.host}' 2>/dev/null || echo "Route not found")
+        
+        if [ "$CPD_URL" != "Route not found" ]; then
+          echo "✓ CPD Console URL: https://$CPD_URL"
+          echo "https://$CPD_URL" > ${WORK_DIR}/cpd-console-url.txt
+        else
+          echo "WARNING: CPD route not found yet"
+        fi
+      continueOnError: false
+      
+    # Task 2: Get admin credentials
+    - name: get-admin-credentials
+      description: Retrieve admin username and password
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Getting Admin Credentials ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Get admin username
+        ADMIN_USER=$(oc get secret admin-user-details -n ${PROJECT_CPD_INST_OPERANDS} -o jsonpath='{.data.username}' 2>/dev/null | base64 -d || echo "Not found")
+        
+        # Get admin password
+        ADMIN_PASS=$(oc get secret admin-user-details -n ${PROJECT_CPD_INST_OPERANDS} -o jsonpath='{.data.password}' 2>/dev/null | base64 -d || echo "Not found")
+        
+        if [ "$ADMIN_USER" != "Not found" ] && [ "$ADMIN_PASS" != "Not found" ]; then
+          echo "✓ Admin credentials retrieved"
+          echo "Username: $ADMIN_USER"
+          echo "Password: [REDACTED - stored in ${WORK_DIR}/admin-credentials.txt]"
+          
+          # Save credentials securely
+          cat > ${WORK_DIR}/admin-credentials.txt <<EOF
+        CPD Admin Credentials
+        =====================
+        Username: $ADMIN_USER
+        Password: $ADMIN_PASS
+        EOF
+          chmod 600 ${WORK_DIR}/admin-credentials.txt
+        else
+          echo "WARNING: Admin credentials not found yet"
+        fi
+      continueOnError: false
+      
+    # Task 3: Verify installation status
+    - name: verify-installation-status
+      description: Check overall installation status
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Installation Status ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Check overall status
+        cpd-cli manage get-cr-status \
+          --cpd_instance_ns=${PROJECT_CPD_INST_OPERANDS}
+      continueOnError: true
+      timeout: 300
+      
+    # Task 4: Check WatsonX Orchestrate status
+    - name: check-watsonx-orchestrate-status
+      description: Verify WatsonX Orchestrate is ready
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking WatsonX Orchestrate Status ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Get WatsonX Orchestrate status
+        if oc get watsonxorchestrate -n ${PROJECT_CPD_INST_OPERANDS} &>/dev/null; then
+          echo "WatsonX Orchestrate Custom Resource:"
+          oc get watsonxorchestrate -n ${PROJECT_CPD_INST_OPERANDS}
+          
+          echo ""
+          echo "Detailed Status:"
+          oc get watsonxorchestrate -n ${PROJECT_CPD_INST_OPERANDS} -o yaml | grep -A 20 "status:"
+        else
+          echo "WARNING: WatsonX Orchestrate CR not found"
+        fi
+      continueOnError: true
+      
+    # Task 5: Check Watson Assistant status
+    - name: check-watson-assistant-status
+      description: Verify Watson Assistant is ready
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking Watson Assistant Status ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Get Watson Assistant status
+        if oc get watsonassistant -n ${PROJECT_CPD_INST_OPERANDS} &>/dev/null; then
+          echo "Watson Assistant Custom Resource:"
+          oc get watsonassistant -n ${PROJECT_CPD_INST_OPERANDS}
+          
+          echo ""
+          echo "Detailed Status:"
+          oc get watsonassistant -n ${PROJECT_CPD_INST_OPERANDS} -o yaml | grep -A 20 "status:"
+        else
+          echo "WARNING: Watson Assistant CR not found"
+        fi
+      continueOnError: true
+      
+    # Task 6: List all pods
+    - name: list-all-pods
+      description: List all pods in operands namespace
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Listing All Pods ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "All pods in ${PROJECT_CPD_INST_OPERANDS}:"
+        oc get pods -n ${PROJECT_CPD_INST_OPERANDS} -o wide
+        
+        echo ""
+        echo "Pod Summary:"
+        echo "Total pods: $(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | wc -l)"
+        echo "Running: $(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -c 'Running' || echo 0)"
+        echo "Completed: $(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -c 'Completed' || echo 0)"
+        echo "Pending: $(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -c 'Pending' || echo 0)"
+        echo "Failed: $(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -c 'Error\|CrashLoopBackOff' || echo 0)"
+      continueOnError: false
+      
+    # Task 7: Check persistent volume claims
+    - name: check-pvcs
+      description: Verify all PVCs are bound
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking Persistent Volume Claims ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "PVCs in ${PROJECT_CPD_INST_OPERANDS}:"
+        oc get pvc -n ${PROJECT_CPD_INST_OPERANDS}
+        
+        echo ""
+        PENDING_PVCS=$(oc get pvc -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -c 'Pending' || echo 0)
+        if [ "$PENDING_PVCS" -gt 0 ]; then
+          echo "WARNING: $PENDING_PVCS PVCs are in Pending state"
+        else
+          echo "✓ All PVCs are bound"
+        fi
+      continueOnError: false
+      
+    # Task 8: Check routes
+    - name: check-routes
+      description: List all routes for accessing services
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking Routes ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "Routes in ${PROJECT_CPD_INST_OPERANDS}:"
+        oc get routes -n ${PROJECT_CPD_INST_OPERANDS}
+      continueOnError: false
+      
+    # Task 9: Generate deployment summary
+    - name: generate-deployment-summary
+      description: Generate comprehensive deployment summary
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Generating Deployment Summary ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Create summary file
+        SUMMARY_FILE="${WORK_DIR}/deployment-summary.txt"
+        
+        cat > $SUMMARY_FILE <<EOF
+        ================================================================================
+        WatsonX Orchestrate Deployment Summary
+        ================================================================================
+        Deployment Date: $(date)
+        
+        CLUSTER INFORMATION
+        -------------------
+        OpenShift URL: ${OCP_URL}
+        CPD Version: ${VERSION}
+        
+        NAMESPACES
+        ----------
+        Operators: ${PROJECT_CPD_INST_OPERATORS}
+        Operands: ${PROJECT_CPD_INST_OPERANDS}
+        
+        STORAGE CLASSES
+        ---------------
+        Block Storage: ${STG_CLASS_BLOCK}
+        File Storage: ${STG_CLASS_FILE}
+        
+        COMPONENTS INSTALLED
+        --------------------
+        - IBM Licensing
+        - Cloud Pak Foundational Services (cpfs)
+        - CPD Platform
+        - Watson Assistant
+        - WatsonX Orchestrate
+        
+        ACCESS INFORMATION
+        ------------------
+        CPD Console URL: $(cat ${WORK_DIR}/cpd-console-url.txt 2>/dev/null || echo "Not available")
+        Admin Credentials: See ${WORK_DIR}/admin-credentials.txt
+        
+        POD STATUS
+        ----------
+        Total Pods: $(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | wc -l)
+        Running: $(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -c 'Running' || echo 0)
+        Completed: $(oc get pods -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -c 'Completed' || echo 0)
+        
+        PERSISTENT VOLUMES
+        ------------------
+        Total PVCs: $(oc get pvc -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | wc -l)
+        Bound: $(oc get pvc -n ${PROJECT_CPD_INST_OPERANDS} --no-headers | grep -c 'Bound' || echo 0)
+        
+        ================================================================================
+        EOF
+        
+        echo "✓ Deployment summary generated: $SUMMARY_FILE"
+        cat $SUMMARY_FILE
+      continueOnError: false
+      
+    # Task 10: Collect logs for support
+    - name: collect-logs
+      description: Collect logs for troubleshooting
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Collecting Logs ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Create logs directory
+        LOG_DIR="${WORK_DIR}/deployment-logs-$(date +%Y%m%d-%H%M%S)"
+        mkdir -p $LOG_DIR
+        
+        # Collect logs using CPD CLI
+        cpd-cli manage collect-logs \
+          --cpd_instance_ns=${PROJECT_CPD_INST_OPERANDS} \
+          --log_dir=$LOG_DIR || echo "Log collection completed with warnings"
+        
+        echo "✓ Logs collected in: $LOG_DIR"
+        ls -lh $LOG_DIR
+      continueOnError: true
+      timeout: 600
+      
+  onComplete:
+    - name: final-summary
+      type: shell
+      script: |
+        #!/bin/bash
+        source ${WORK_DIR}/cpd_vars.sh
+        
+        echo "=========================================="
+        echo "WatsonX Orchestrate Deployment Complete!"
+        echo "=========================================="
+        echo ""
+        echo "Access Information:"
+        echo "-------------------"
+        if [ -f "${WORK_DIR}/cpd-console-url.txt" ]; then
+          echo "CPD Console: $(cat ${WORK_DIR}/cpd-console-url.txt)"
+        fi
+        echo "Credentials: ${WORK_DIR}/admin-credentials.txt"
+        echo ""
+        echo "Documentation:"
+        echo "--------------"
+        echo "Deployment Summary: ${WORK_DIR}/deployment-summary.txt"
+        echo "Environment Variables: ${WORK_DIR}/cpd_vars.sh"
+        echo ""
+        echo "Next Steps:"
+        echo "-----------"
+        echo "1. Access the CPD console using the URL above"
+        echo "2. Login with admin credentials"
+        echo "3. Configure WatsonX Orchestrate settings"
+        echo "4. Create user accounts and assign roles"
+        echo "5. Configure integrations and skills"
+        echo ""
+        echo "=========================================="
+        echo "Deployment completed successfully!"
+        echo "=========================================="
+
+# Made with Bob

@@ -1,0 +1,301 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: knative-eventing-workflow
+  description: Deploy Knative Eventing and IBM Events Operator
+spec:
+  tasks:
+    # Task 1: Create Knative Events project
+    - name: create-knative-project
+      description: Create project for Knative events
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Creating Knative Events Project ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Create project for Knative events
+        if oc get project ${PROJECT_KNATIVE_EVENTS} &>/dev/null; then
+          echo "✓ Project ${PROJECT_KNATIVE_EVENTS} already exists"
+        else
+          oc new-project ${PROJECT_KNATIVE_EVENTS}
+          echo "✓ Project ${PROJECT_KNATIVE_EVENTS} created"
+        fi
+        
+        # Verify project
+        oc get project ${PROJECT_KNATIVE_EVENTS}
+      continueOnError: false
+      
+    # Task 2: Initial Knative Eventing deployment attempt
+    - name: deploy-knative-eventing-initial
+      description: Initial deployment of Knative Eventing (may fail)
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Initial Knative Eventing Deployment ==="
+        echo "Note: This may fail if IBM Events Operator is not yet installed"
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Deploy Knative Eventing
+        cpd-cli manage deploy-knative-eventing \
+          --release=${VERSION} \
+          --block_storage_class=${STG_CLASS_BLOCK} || {
+          echo "Initial deployment failed (expected if Events Operator not installed)"
+          echo "Continuing with Events Operator installation..."
+        }
+      continueOnError: true
+      timeout: 900
+      
+    # Task 3: Download IBM Events Operator case files
+    - name: download-events-operator
+      description: Download IBM Events Operator case files
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Downloading IBM Events Operator Case Files ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Download IBM Events Operator case files
+        cpd-cli manage case-download \
+          --release=${VERSION} \
+          --components=ibm_events_operator
+        
+        echo "✓ IBM Events Operator case files downloaded"
+        
+        # List downloaded files
+        ls -la ${CPD_CLI_WORKSPACE}/olm-utils-workspace/work/
+      continueOnError: false
+      timeout: 600
+      
+    # Task 4: Deploy IBM Events Operator (cluster-scoped)
+    - name: deploy-events-operator-cluster
+      description: Deploy IBM Events Operator with cluster resources
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Deploying IBM Events Operator (Cluster-Scoped) ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Deploy IBM Events Operator (cluster-scoped)
+        cpd-cli manage deploy-events-operator \
+          --release=${VERSION} \
+          --cluster_resources=true
+        
+        echo "✓ IBM Events Operator CRDs generated"
+        
+        # Verify CRDs file exists
+        if [ -f "${CPD_CLI_WORKSPACE}/olm-utils-workspace/work/ibm-events-operator-crds.yaml" ]; then
+          echo "✓ CRDs file found"
+          ls -lh ${CPD_CLI_WORKSPACE}/olm-utils-workspace/work/ibm-events-operator-crds.yaml
+        else
+          echo "ERROR: CRDs file not found"
+          exit 1
+        fi
+      continueOnError: false
+      timeout: 600
+      
+    # Task 5: Apply IBM Events Operator CRDs
+    - name: apply-events-operator-crds
+      description: Apply IBM Events Operator Custom Resource Definitions
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Applying IBM Events Operator CRDs ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Apply the CRDs
+        oc apply \
+          -f ${CPD_CLI_WORKSPACE}/olm-utils-workspace/work/ibm-events-operator-crds.yaml \
+          --server-side \
+          --force-conflicts
+        
+        echo "✓ IBM Events Operator CRDs applied"
+        
+        # List applied CRDs
+        echo ""
+        echo "Applied CRDs:"
+        oc get crd | grep -E "kafka|event" || echo "CRDs applied"
+      continueOnError: false
+      
+    # Task 6: Wait for CRDs to be established
+    - name: wait-for-crds
+      description: Wait for CRDs to be fully established
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Waiting for CRDs to be Established ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Wait for CRDs to be established
+        echo "Waiting 30 seconds for CRDs to be established..."
+        sleep 30
+        
+        # Verify key CRDs
+        echo "Verifying key CRDs:"
+        oc get crd kafkas.eventstreams.ibm.com || echo "Kafka CRD pending"
+        oc get crd kafkaconnects.eventstreams.ibm.com || echo "KafkaConnect CRD pending"
+        
+        echo "✓ CRD establishment wait complete"
+      continueOnError: true
+      
+    # Task 7: Complete Knative Eventing deployment
+    - name: deploy-knative-eventing-complete
+      description: Complete Knative Eventing deployment
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Completing Knative Eventing Deployment ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Deploy Knative Eventing (complete)
+        cpd-cli manage deploy-knative-eventing \
+          --release=${VERSION} \
+          --block_storage_class=${STG_CLASS_BLOCK}
+        
+        echo "✓ Knative Eventing deployment complete"
+      continueOnError: false
+      timeout: 1800
+      
+    # Task 8: Verify Knative Eventing installation
+    - name: verify-knative-eventing
+      description: Verify Knative Eventing components
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Knative Eventing Installation ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check knative-eventing namespace
+        if oc get namespace knative-eventing &>/dev/null; then
+          echo "✓ knative-eventing namespace exists"
+          echo ""
+          echo "Knative Eventing Pods:"
+          oc get pods -n knative-eventing
+        else
+          echo "WARNING: knative-eventing namespace not found"
+        fi
+        
+        echo ""
+        
+        # Check openshift-serverless namespace
+        if oc get namespace openshift-serverless &>/dev/null; then
+          echo "✓ openshift-serverless namespace exists"
+          echo ""
+          echo "OpenShift Serverless Pods:"
+          oc get pods -n openshift-serverless
+        else
+          echo "WARNING: openshift-serverless namespace not found"
+        fi
+      continueOnError: false
+      
+    # Task 9: Verify Knative Kafka
+    - name: verify-knative-kafka
+      description: Verify Knative Kafka components
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Knative Kafka ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check for Knative Kafka resources
+        echo "Knative Kafka Broker:"
+        oc get kafkasource -A 2>/dev/null || echo "No Kafka sources found yet"
+        
+        echo ""
+        echo "Kafka Channels:"
+        oc get kafkachannel -A 2>/dev/null || echo "No Kafka channels found yet"
+        
+        # Check for Knative Kafka secret
+        if oc get secret knative-kafka-broker-secret -n ${PROJECT_KNATIVE_EVENTS} &>/dev/null; then
+          echo ""
+          echo "✓ Knative Kafka broker secret exists"
+        else
+          echo ""
+          echo "WARNING: Knative Kafka broker secret not found"
+        fi
+      continueOnError: true
+      
+    # Task 10: Check IBM Events Operator
+    - name: verify-events-operator
+      description: Verify IBM Events Operator installation
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying IBM Events Operator ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check for IBM Events Operator
+        echo "IBM Events Operator Subscriptions:"
+        oc get subscriptions -A | grep -i event || echo "No event subscriptions found"
+        
+        echo ""
+        echo "IBM Events Operator CSVs:"
+        oc get csv -A | grep -i event || echo "No event CSVs found"
+        
+        echo ""
+        echo "IBM Events CRDs:"
+        oc get crd | grep -E "kafka|event" | head -10
+      continueOnError: true
+      
+  # Workflow completion
+  onComplete:
+    - name: summary
+      type: shell
+      script: |
+        #!/bin/bash
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "=========================================="
+        echo "Knative Eventing Setup Complete"
+        echo "=========================================="
+        echo "Knative Eventing Namespace:"
+        oc get pods -n knative-eventing --no-headers 2>/dev/null | wc -l | xargs echo "  Pods:"
+        echo ""
+        echo "OpenShift Serverless Namespace:"
+        oc get pods -n openshift-serverless --no-headers 2>/dev/null | wc -l | xargs echo "  Pods:"
+        echo "=========================================="
+        echo "Next step: Project and Namespace Creation"
+        echo "=========================================="
+
+# Made with Bob

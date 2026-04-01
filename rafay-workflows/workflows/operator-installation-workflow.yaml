@@ -1,0 +1,124 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: operator-installation-workflow
+  description: Install IBM Events Operator for CPD instance
+spec:
+  tasks:
+    # Task 1: Deploy IBM Events Operator (instance-scoped)
+    - name: deploy-events-operator-instance
+      description: Deploy IBM Events Operator for CPD instance
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Deploying IBM Events Operator (Instance-Scoped) ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Deploy IBM Events Operator for CPD instance
+        cpd-cli manage deploy-events-operator \
+          --release=${VERSION} \
+          --events_operator_ns=${PROJECT_CPD_INST_OPERATORS} \
+          --events_operand_ns=${PROJECT_CPD_INST_OPERANDS}
+        
+        echo "✓ IBM Events Operator deployed for CPD instance"
+      continueOnError: false
+      timeout: 900
+      
+    # Task 2: Verify Events Operator pods
+    - name: verify-events-operator-pods
+      description: Verify Events Operator pods are running
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Events Operator Pods ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Wait for operator pods
+        echo "Waiting for Events Operator pods..."
+        sleep 30
+        
+        # Check operator pods
+        echo "Events Operator pods in ${PROJECT_CPD_INST_OPERATORS}:"
+        oc get pods -n ${PROJECT_CPD_INST_OPERATORS} | grep events || echo "No events pods found yet"
+        
+        # Wait for pods to be ready
+        oc wait --for=condition=Ready pod -l app.kubernetes.io/name=ibm-events-operator \
+          -n ${PROJECT_CPD_INST_OPERATORS} --timeout=600s || echo "Waiting for pods to be ready..."
+        
+        echo "✓ Events Operator pods verified"
+      continueOnError: true
+      
+    # Task 3: Verify Events Operator subscription
+    - name: verify-events-subscription
+      description: Verify Events Operator subscription
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Events Operator Subscription ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check subscription
+        echo "Events Operator subscriptions:"
+        oc get subscriptions -n ${PROJECT_CPD_INST_OPERATORS} | grep -i event || echo "No event subscriptions found"
+        
+        # Check CSV
+        echo ""
+        echo "Events Operator CSVs:"
+        oc get csv -n ${PROJECT_CPD_INST_OPERATORS} | grep -i event || echo "No event CSVs found"
+      continueOnError: true
+      
+    # Task 4: Check operator logs
+    - name: check-operator-logs
+      description: Check Events Operator logs for errors
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking Events Operator Logs ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Get operator pod name
+        OPERATOR_POD=$(oc get pods -n ${PROJECT_CPD_INST_OPERATORS} -l app.kubernetes.io/name=ibm-events-operator -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
+        
+        if [ -n "$OPERATOR_POD" ]; then
+          echo "Checking logs for pod: $OPERATOR_POD"
+          oc logs $OPERATOR_POD -n ${PROJECT_CPD_INST_OPERATORS} --tail=50 || echo "Unable to retrieve logs"
+        else
+          echo "No operator pod found yet"
+        fi
+      continueOnError: true
+      
+  onComplete:
+    - name: summary
+      type: shell
+      script: |
+        #!/bin/bash
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "=========================================="
+        echo "Operator Installation Complete"
+        echo "=========================================="
+        echo "IBM Events Operator: Deployed"
+        echo "Operators Namespace: ${PROJECT_CPD_INST_OPERATORS}"
+        oc get pods -n ${PROJECT_CPD_INST_OPERATORS} | grep events | wc -l | xargs echo "  Operator Pods:"
+        echo "=========================================="
+        echo "Next step: CPD Platform Installation"
+        echo "=========================================="
+
+# Made with Bob

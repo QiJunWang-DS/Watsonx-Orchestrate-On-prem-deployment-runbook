@@ -1,0 +1,249 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: environment-setup-workflow
+  description: Configure environment and verify OpenShift connectivity
+spec:
+  tasks:
+    # Task 1: Load environment variables
+    - name: load-environment
+      description: Source CPD environment variables
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Loading Environment Variables ==="
+        
+        # Source the variables
+        source ${WORK_DIR}/cpd_vars.sh
+        
+        # Verify key variables are set
+        echo "Checking environment variables..."
+        [ -z "$VERSION" ] && echo "ERROR: VERSION not set" && exit 1
+        [ -z "$OCP_URL" ] && echo "ERROR: OCP_URL not set" && exit 1
+        [ -z "$IBM_ENTITLEMENT_KEY" ] && echo "ERROR: IBM_ENTITLEMENT_KEY not set" && exit 1
+        
+        echo "✓ Environment variables loaded"
+        echo "  CPD Version: $VERSION"
+        echo "  OpenShift URL: $OCP_URL"
+        echo "  Operators Namespace: $PROJECT_CPD_INST_OPERATORS"
+        echo "  Operands Namespace: $PROJECT_CPD_INST_OPERANDS"
+      continueOnError: false
+      
+    # Task 2: Test OpenShift login
+    - name: test-openshift-login
+      description: Verify OpenShift cluster access
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Testing OpenShift Login ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        
+        # Login to OpenShift
+        ${OC_LOGIN}
+        
+        echo "✓ OpenShift login successful"
+        
+        # Verify cluster access
+        oc whoami
+        oc cluster-info
+      continueOnError: false
+      
+    # Task 3: Verify cluster nodes
+    - name: verify-cluster-nodes
+      description: Check OpenShift cluster nodes
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Cluster Nodes ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Get node information
+        echo "Cluster Nodes:"
+        oc get nodes -o wide
+        
+        # Check node count
+        NODE_COUNT=$(oc get nodes --no-headers | wc -l)
+        echo ""
+        echo "Total nodes: $NODE_COUNT"
+        
+        if [ "$NODE_COUNT" -lt 3 ]; then
+          echo "WARNING: Less than 3 nodes detected. Minimum 3 recommended."
+        else
+          echo "✓ Sufficient nodes available"
+        fi
+      continueOnError: false
+      
+    # Task 4: Test CPD CLI OpenShift login
+    - name: test-cpd-cli-login
+      description: Verify CPD CLI can access OpenShift
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Testing CPD CLI OpenShift Login ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        
+        # Login with CPD management credentials
+        ${CPDM_OC_LOGIN}
+        
+        echo "✓ CPD CLI OpenShift login successful"
+        
+        # Verify cluster access
+        cpd-cli manage oc get nodes
+      continueOnError: false
+      
+    # Task 5: Verify storage classes
+    - name: verify-storage-classes
+      description: Check required storage classes exist
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Storage Classes ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # List all storage classes
+        echo "Available storage classes:"
+        oc get storageclass
+        
+        echo ""
+        
+        # Check for block storage class
+        if oc get storageclass ${STG_CLASS_BLOCK} &>/dev/null; then
+          echo "✓ Block storage class found: ${STG_CLASS_BLOCK}"
+        else
+          echo "ERROR: Block storage class not found: ${STG_CLASS_BLOCK}"
+          exit 1
+        fi
+        
+        # Check for file storage class
+        if oc get storageclass ${STG_CLASS_FILE} &>/dev/null; then
+          echo "✓ File storage class found: ${STG_CLASS_FILE}"
+        else
+          echo "WARNING: File storage class not found: ${STG_CLASS_FILE}"
+          echo "This may need to be configured manually"
+        fi
+      continueOnError: false
+      
+    # Task 6: Verify OpenShift Data Foundation
+    - name: verify-odf
+      description: Check OpenShift Data Foundation status
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying OpenShift Data Foundation ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check if openshift-storage namespace exists
+        if oc get namespace openshift-storage &>/dev/null; then
+          echo "✓ OpenShift Storage namespace exists"
+          
+          # Check ODF pods
+          echo ""
+          echo "ODF Pods:"
+          oc get pods -n openshift-storage
+          
+          # Check for NooBaa
+          if oc get noobaa -n openshift-storage &>/dev/null; then
+            echo ""
+            echo "✓ NooBaa is deployed"
+            oc get noobaa -n openshift-storage
+          else
+            echo ""
+            echo "WARNING: NooBaa not found"
+          fi
+        else
+          echo "ERROR: OpenShift Storage namespace not found"
+          echo "OpenShift Data Foundation must be installed"
+          exit 1
+        fi
+      continueOnError: false
+      
+    # Task 7: Check cluster resources
+    - name: check-cluster-resources
+      description: Verify cluster has sufficient resources
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking Cluster Resources ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Get node resources
+        echo "Node Resources:"
+        oc describe nodes | grep -A 5 "Allocated resources"
+        
+        echo ""
+        echo "Cluster Resource Summary:"
+        oc top nodes 2>/dev/null || echo "Metrics not available"
+      continueOnError: true
+      
+    # Task 8: Verify cluster operators
+    - name: verify-cluster-operators
+      description: Check cluster operators status
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Cluster Operators ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check cluster operators
+        echo "Cluster Operators Status:"
+        oc get clusteroperators
+        
+        # Check for degraded operators
+        DEGRADED=$(oc get clusteroperators -o json | jq -r '.items[] | select(.status.conditions[] | select(.type=="Degraded" and .status=="True")) | .metadata.name')
+        
+        if [ -n "$DEGRADED" ]; then
+          echo ""
+          echo "WARNING: Degraded operators detected:"
+          echo "$DEGRADED"
+        else
+          echo ""
+          echo "✓ All cluster operators healthy"
+        fi
+      continueOnError: true
+      
+  # Workflow completion
+  onComplete:
+    - name: summary
+      type: shell
+      script: |
+        #!/bin/bash
+        source ${WORK_DIR}/cpd_vars.sh
+        echo "=========================================="
+        echo "Environment Setup Complete"
+        echo "=========================================="
+        echo "OpenShift Cluster: Connected"
+        echo "CPD CLI: Configured"
+        echo "Storage Classes: Verified"
+        echo "=========================================="
+        echo "Next step: Cluster Components Installation"
+        echo "=========================================="
+
+# Made with Bob

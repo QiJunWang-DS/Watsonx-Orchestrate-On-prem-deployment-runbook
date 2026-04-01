@@ -1,0 +1,236 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: cluster-components-workflow
+  description: Install cluster-wide components and services
+spec:
+  tasks:
+    # Task 1: Add IBM Entitlement Key to Global Pull Secret
+    - name: add-entitlement-key
+      description: Add IBM entitlement key to cluster pull secret
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Adding IBM Entitlement Key to Global Pull Secret ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        
+        # Login with CPD management credentials
+        ${CPDM_OC_LOGIN}
+        
+        # Verify cluster access
+        cpd-cli manage oc get nodes
+        
+        # Add entitlement key to global pull secret
+        cpd-cli manage add-icr-cred-to-global-pull-secret \
+          --entitled_registry_key=${IBM_ENTITLEMENT_KEY}
+        
+        echo "✓ IBM entitlement key added to global pull secret"
+      continueOnError: false
+      timeout: 600
+      
+    # Task 2: Create licensing service project
+    - name: create-licensing-project
+      description: Create IBM licensing service project
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Creating Licensing Service Project ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Create licensing service project
+        if oc get project ${PROJECT_LICENSE_SERVICE} &>/dev/null; then
+          echo "✓ Project ${PROJECT_LICENSE_SERVICE} already exists"
+        else
+          oc new-project ${PROJECT_LICENSE_SERVICE}
+          echo "✓ Project ${PROJECT_LICENSE_SERVICE} created"
+        fi
+        
+        # Verify project
+        oc get project ${PROJECT_LICENSE_SERVICE}
+      continueOnError: false
+      
+    # Task 3: Create scheduling service project
+    - name: create-scheduling-project
+      description: Create IBM scheduling service project
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Creating Scheduling Service Project ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Create scheduling service project
+        if oc get project ${PROJECT_SCHEDULING_SERVICE} &>/dev/null; then
+          echo "✓ Project ${PROJECT_SCHEDULING_SERVICE} already exists"
+        else
+          oc new-project ${PROJECT_SCHEDULING_SERVICE}
+          echo "✓ Project ${PROJECT_SCHEDULING_SERVICE} created"
+        fi
+        
+        # Verify project
+        oc get project ${PROJECT_SCHEDULING_SERVICE}
+      continueOnError: false
+      
+    # Task 4: Apply cluster components
+    - name: apply-cluster-components
+      description: Install cluster-wide CPD components
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Applying Cluster Components ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Apply cluster components
+        cpd-cli manage apply-cluster-components \
+          --release=${VERSION} \
+          --license_acceptance=true \
+          --licensing_ns=${PROJECT_LICENSE_SERVICE}
+        
+        echo "✓ Cluster components applied successfully"
+      continueOnError: false
+      timeout: 1800
+      
+    # Task 5: Verify licensing service
+    - name: verify-licensing-service
+      description: Verify IBM licensing service is running
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Licensing Service ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Wait for pods to be ready
+        echo "Waiting for licensing service pods..."
+        oc wait --for=condition=Ready pod -l app.kubernetes.io/name=ibm-licensing-operator \
+          -n ${PROJECT_LICENSE_SERVICE} --timeout=600s || true
+        
+        # Check pods
+        echo ""
+        echo "Licensing Service Pods:"
+        oc get pods -n ${PROJECT_LICENSE_SERVICE}
+        
+        # Check if all pods are running
+        NOT_RUNNING=$(oc get pods -n ${PROJECT_LICENSE_SERVICE} --no-headers | grep -v "Running\|Completed" | wc -l)
+        if [ "$NOT_RUNNING" -gt 0 ]; then
+          echo "WARNING: Some pods are not running"
+        else
+          echo "✓ All licensing service pods are running"
+        fi
+      continueOnError: false
+      
+    # Task 6: Verify scheduling service
+    - name: verify-scheduling-service
+      description: Verify IBM scheduling service is running
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Scheduling Service ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Wait for pods to be ready
+        echo "Waiting for scheduling service pods..."
+        oc wait --for=condition=Ready pod -l app.kubernetes.io/component=scheduler \
+          -n ${PROJECT_SCHEDULING_SERVICE} --timeout=600s || true
+        
+        # Check pods
+        echo ""
+        echo "Scheduling Service Pods:"
+        oc get pods -n ${PROJECT_SCHEDULING_SERVICE}
+        
+        # Check if all pods are running
+        NOT_RUNNING=$(oc get pods -n ${PROJECT_SCHEDULING_SERVICE} --no-headers | grep -v "Running\|Completed" | wc -l)
+        if [ "$NOT_RUNNING" -gt 0 ]; then
+          echo "WARNING: Some pods are not running"
+        else
+          echo "✓ All scheduling service pods are running"
+        fi
+      continueOnError: false
+      
+    # Task 7: Verify cluster operators
+    - name: verify-cluster-operators
+      description: Verify cluster operators are installed
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Cluster Operators ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check for IBM operators
+        echo "IBM Operators:"
+        oc get csv -A | grep -i ibm || echo "No IBM operators found yet"
+        
+        echo ""
+        echo "Operator Subscriptions:"
+        oc get subscriptions -A | grep -i ibm || echo "No IBM subscriptions found yet"
+      continueOnError: true
+      
+    # Task 8: Check cluster resources after installation
+    - name: check-resources-post-install
+      description: Check cluster resources after component installation
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking Cluster Resources ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Get resource usage
+        echo "Node Resource Usage:"
+        oc top nodes 2>/dev/null || echo "Metrics not available"
+        
+        echo ""
+        echo "Pod Count by Namespace:"
+        oc get pods --all-namespaces --no-headers | awk '{print $1}' | sort | uniq -c | sort -rn | head -10
+      continueOnError: true
+      
+  # Workflow completion
+  onComplete:
+    - name: summary
+      type: shell
+      script: |
+        #!/bin/bash
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "=========================================="
+        echo "Cluster Components Installation Complete"
+        echo "=========================================="
+        echo "Licensing Service: ${PROJECT_LICENSE_SERVICE}"
+        oc get pods -n ${PROJECT_LICENSE_SERVICE} --no-headers | wc -l | xargs echo "  Pods:"
+        echo ""
+        echo "Scheduling Service: ${PROJECT_SCHEDULING_SERVICE}"
+        oc get pods -n ${PROJECT_SCHEDULING_SERVICE} --no-headers | wc -l | xargs echo "  Pods:"
+        echo "=========================================="
+        echo "Next step: Knative Eventing Setup"
+        echo "=========================================="
+
+# Made with Bob

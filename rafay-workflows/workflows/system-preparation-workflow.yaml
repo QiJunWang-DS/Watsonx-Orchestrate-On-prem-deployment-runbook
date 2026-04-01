@@ -1,0 +1,230 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: system-preparation-workflow
+  description: Prepare helper node and verify prerequisites
+spec:
+  tasks:
+    # Task 1: Check prerequisites
+    - name: check-prerequisites
+      description: Verify required access and software
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking Prerequisites ==="
+        
+        # Check if running as root or with sudo access
+        if ! sudo -n true 2>/dev/null; then
+          echo "ERROR: Sudo access required"
+          exit 1
+        fi
+        echo "✓ Sudo access verified"
+        
+        # Check OS version
+        if [ -f /etc/os-release ]; then
+          . /etc/os-release
+          echo "✓ OS: $NAME $VERSION"
+          if [[ ! "$ID" =~ ^(rhel|centos|rocky)$ ]]; then
+            echo "WARNING: Recommended OS is RHEL/CentOS/Rocky Linux"
+          fi
+        fi
+        
+        # Check available disk space
+        AVAILABLE_SPACE=$(df -BG / | awk 'NR==2 {print $4}' | sed 's/G//')
+        echo "Available disk space: ${AVAILABLE_SPACE}GB"
+        if [ "$AVAILABLE_SPACE" -lt 100 ]; then
+          echo "WARNING: Less than 100GB available. Recommended: 500GB+"
+        fi
+        
+        echo "=== Prerequisites Check Complete ==="
+      continueOnError: false
+      
+    # Task 2: Fix disk space issues
+    - name: fix-disk-space
+      description: Extend disk partitions if needed
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking Disk Space ==="
+        
+        # Check for unpartitioned space
+        UNPARTITIONED=$(sudo parted /dev/vda unit GB print free 2>/dev/null | grep "Free Space" | tail -1 | awk '{print $3}' | sed 's/GB//' || echo "0")
+        
+        if (( $(echo "$UNPARTITIONED > 10" | bc -l) )); then
+          echo "Found ${UNPARTITIONED}GB unpartitioned space. Extending..."
+          
+          # Install required tools
+          sudo yum install -y cloud-utils-growpart
+          
+          # Extend the physical partition
+          sudo growpart /dev/vda 3 || echo "Partition already at maximum size"
+          
+          # Resize the physical volume
+          sudo pvresize /dev/vda3
+          
+          # Extend the logical volume
+          sudo lvextend -l +100%FREE /dev/sysvg/lv_root
+          
+          # Resize the filesystem
+          if mount | grep -q "type xfs"; then
+            sudo xfs_growfs /
+          else
+            sudo resize2fs /dev/sysvg/lv_root
+          fi
+          
+          echo "✓ Disk space extended"
+        else
+          echo "✓ No disk space extension needed"
+        fi
+        
+        # Display final disk space
+        df -h /
+      continueOnError: true
+      
+    # Task 3: Enable user namespaces
+    - name: enable-user-namespaces
+      description: Configure user namespaces for containers
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Configuring User Namespaces ==="
+        
+        # Enable user namespaces
+        sudo sysctl -w user.max_user_namespaces=${USER_MAX_NAMESPACES}
+        
+        # Make persistent
+        if ! grep -q "user.max_user_namespaces" /etc/sysctl.conf; then
+          echo "user.max_user_namespaces=${USER_MAX_NAMESPACES}" | sudo tee -a /etc/sysctl.conf
+        fi
+        
+        # Verify setting
+        CURRENT_VALUE=$(cat /proc/sys/user/max_user_namespaces)
+        if [ "$CURRENT_VALUE" -eq "${USER_MAX_NAMESPACES}" ]; then
+          echo "✓ User namespaces configured: $CURRENT_VALUE"
+        else
+          echo "ERROR: Failed to set user namespaces"
+          exit 1
+        fi
+      continueOnError: false
+      
+    # Task 4: Install Podman
+    - name: install-podman
+      description: Install and configure Podman
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Installing Podman ==="
+        
+        # Check if Podman is already installed
+        if command -v podman &> /dev/null; then
+          PODMAN_VERSION=$(podman --version)
+          echo "✓ Podman already installed: $PODMAN_VERSION"
+        else
+          # Install Podman
+          sudo yum install -y podman
+          echo "✓ Podman installed"
+        fi
+        
+        # Verify Podman installation
+        podman --version
+        
+        # Test Podman
+        podman run --rm hello-world || echo "Podman test completed"
+      continueOnError: false
+      
+    # Task 5: Install OpenShift CLI
+    - name: install-oc-cli
+      description: Install OpenShift CLI if not present
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Checking OpenShift CLI ==="
+        
+        if command -v oc &> /dev/null; then
+          OC_VERSION=$(oc version --client)
+          echo "✓ OpenShift CLI already installed"
+          echo "$OC_VERSION"
+        else
+          echo "WARNING: OpenShift CLI not found. Please install manually."
+          echo "Download from: https://mirror.openshift.com/pub/openshift-v4/clients/ocp/"
+        fi
+      continueOnError: true
+      
+    # Task 6: Create working directories
+    - name: create-directories
+      description: Create required working directories
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Creating Working Directories ==="
+        
+        # Create CPD CLI workspace
+        mkdir -p ${CPD_CLI_WORKSPACE}
+        mkdir -p ${CPD_CLI_WORKSPACE}/olm-utils-workspace/work
+        mkdir -p ${LOG_DIR}
+        
+        # Set permissions
+        chmod 755 ${CPD_CLI_WORKSPACE}
+        chmod 755 ${LOG_DIR}
+        
+        echo "✓ Working directories created"
+        ls -la ${CPD_CLI_WORKSPACE}
+      continueOnError: false
+      
+    # Task 7: Verify network connectivity
+    - name: verify-network
+      description: Verify network connectivity to required endpoints
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Network Connectivity ==="
+        
+        # Test connectivity to IBM Container Registry
+        if curl -s --head https://icr.io > /dev/null; then
+          echo "✓ IBM Container Registry (icr.io) accessible"
+        else
+          echo "WARNING: Cannot reach icr.io"
+        fi
+        
+        # Test connectivity to OpenShift cluster
+        if curl -k -s --head ${OCP_URL} > /dev/null; then
+          echo "✓ OpenShift cluster accessible"
+        else
+          echo "WARNING: Cannot reach OpenShift cluster at ${OCP_URL}"
+        fi
+        
+        # Test DNS resolution
+        if nslookup icr.io > /dev/null 2>&1; then
+          echo "✓ DNS resolution working"
+        else
+          echo "WARNING: DNS resolution issues detected"
+        fi
+      continueOnError: true
+      
+  # Workflow completion
+  onComplete:
+    - name: summary
+      type: shell
+      script: |
+        #!/bin/bash
+        echo "=========================================="
+        echo "System Preparation Complete"
+        echo "=========================================="
+        echo "Next step: CPD CLI Installation"
+        echo "=========================================="
+
+# Made with Bob

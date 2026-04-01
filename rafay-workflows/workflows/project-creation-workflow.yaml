@@ -1,0 +1,240 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: project-creation-workflow
+  description: Create CPD operator and operand projects and download case files
+spec:
+  tasks:
+    # Task 1: Create CPD operators project
+    - name: create-operators-project
+      description: Create CPD operators namespace
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Creating CPD Operators Project ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Create operators project
+        if oc get project ${PROJECT_CPD_INST_OPERATORS} &>/dev/null; then
+          echo "✓ Project ${PROJECT_CPD_INST_OPERATORS} already exists"
+        else
+          oc new-project ${PROJECT_CPD_INST_OPERATORS}
+          echo "✓ Project ${PROJECT_CPD_INST_OPERATORS} created"
+        fi
+        
+        oc get project ${PROJECT_CPD_INST_OPERATORS}
+      continueOnError: false
+      
+    # Task 2: Create CPD operands project
+    - name: create-operands-project
+      description: Create CPD operands namespace
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Creating CPD Operands Project ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Create operands project
+        if oc get project ${PROJECT_CPD_INST_OPERANDS} &>/dev/null; then
+          echo "✓ Project ${PROJECT_CPD_INST_OPERANDS} already exists"
+        else
+          oc new-project ${PROJECT_CPD_INST_OPERANDS}
+          echo "✓ Project ${PROJECT_CPD_INST_OPERANDS} created"
+        fi
+        
+        oc get project ${PROJECT_CPD_INST_OPERANDS}
+      continueOnError: false
+      
+    # Task 3: Download component case files with cluster resources
+    - name: download-case-files-cluster
+      description: Download case files with cluster resources
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Downloading Component Case Files (Cluster Resources) ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Download case files with cluster resources
+        cpd-cli manage case-download \
+          --components=${COMPONENTS} \
+          --release=${VERSION} \
+          --operator_ns=${PROJECT_CPD_INST_OPERATORS} \
+          --cluster_resources=true
+        
+        echo "✓ Case files with cluster resources downloaded"
+      continueOnError: false
+      timeout: 1800
+      
+    # Task 4: Download component case files without cluster resources
+    - name: download-case-files
+      description: Download case files without cluster resources
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Downloading Component Case Files ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Download case files without cluster resources
+        cpd-cli manage case-download \
+          --components=${COMPONENTS} \
+          --release=${VERSION}
+        
+        echo "✓ Case files downloaded"
+        
+        # List downloaded files
+        ls -la ${CPD_CLI_WORKSPACE}/olm-utils-workspace/work/
+      continueOnError: false
+      timeout: 1800
+      
+    # Task 5: Apply cluster-scoped resources
+    - name: apply-cluster-resources
+      description: Apply cluster-scoped resources
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Applying Cluster-Scoped Resources ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Navigate to work directory
+        cd ${CPD_CLI_WORKSPACE}/olm-utils-workspace/work
+        
+        # Apply cluster-scoped resources
+        if [ -f "cluster_scoped_resources.yaml" ]; then
+          oc apply -f cluster_scoped_resources.yaml \
+            --server-side \
+            --force-conflicts
+          
+          echo "✓ Cluster-scoped resources applied"
+        else
+          echo "WARNING: cluster_scoped_resources.yaml not found"
+        fi
+      continueOnError: false
+      
+    # Task 6: Authorize instance topology
+    - name: authorize-instance-topology
+      description: Authorize CPD instance topology
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Authorizing Instance Topology ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Authorize instance topology
+        cpd-cli manage authorize-instance-topology \
+          --cpd_operator_ns=${PROJECT_CPD_INST_OPERATORS} \
+          --cpd_instance_ns=${PROJECT_CPD_INST_OPERANDS}
+        
+        echo "✓ Instance topology authorized"
+      continueOnError: false
+      
+    # Task 7: Create image pull secrets
+    - name: create-image-pull-secrets
+      description: Create Docker registry secrets
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Creating Image Pull Secrets ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Create docker config JSON
+        cat > /tmp/dockerconfig.json <<EOF
+        {
+          "auths": {
+            "cp.icr.io": {
+              "auth": "${IMAGE_PULL_CREDENTIALS}"
+            },
+            "icr.io":{
+              "auth": "${IMAGE_PULL_CREDENTIALS}"
+            }
+          }
+        }
+        EOF
+        
+        # Create image pull secret in operators namespace
+        oc create secret docker-registry ${IMAGE_PULL_SECRET} \
+          --from-file ".dockerconfigjson=/tmp/dockerconfig.json" \
+          --namespace=${PROJECT_CPD_INST_OPERATORS} \
+          --dry-run=client -o yaml | oc apply -f -
+        
+        # Create image pull secret in operands namespace
+        oc create secret docker-registry ${IMAGE_PULL_SECRET} \
+          --from-file ".dockerconfigjson=/tmp/dockerconfig.json" \
+          --namespace=${PROJECT_CPD_INST_OPERANDS} \
+          --dry-run=client -o yaml | oc apply -f -
+        
+        # Clean up
+        rm -f /tmp/dockerconfig.json
+        
+        echo "✓ Image pull secrets created"
+      continueOnError: false
+      
+    # Task 8: Verify secrets
+    - name: verify-secrets
+      description: Verify created secrets
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Secrets ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "Operators namespace secrets:"
+        oc get secret ${IMAGE_PULL_SECRET} -n ${PROJECT_CPD_INST_OPERATORS}
+        
+        echo ""
+        echo "Operands namespace secrets:"
+        oc get secret ${IMAGE_PULL_SECRET} -n ${PROJECT_CPD_INST_OPERANDS}
+        
+        echo ""
+        echo "✓ All secrets verified"
+      continueOnError: false
+      
+  onComplete:
+    - name: summary
+      type: shell
+      script: |
+        #!/bin/bash
+        source ${WORK_DIR}/cpd_vars.sh
+        echo "=========================================="
+        echo "Project Creation Complete"
+        echo "=========================================="
+        echo "Operators Namespace: ${PROJECT_CPD_INST_OPERATORS}"
+        echo "Operands Namespace: ${PROJECT_CPD_INST_OPERANDS}"
+        echo "Case Files: Downloaded"
+        echo "Secrets: Created"
+        echo "=========================================="
+        echo "Next step: Storage Configuration"
+        echo "=========================================="
+
+# Made with Bob

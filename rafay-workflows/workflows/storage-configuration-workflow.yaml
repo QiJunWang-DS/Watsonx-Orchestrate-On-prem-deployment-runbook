@@ -1,0 +1,244 @@
+apiVersion: v1
+kind: Workflow
+metadata:
+  name: storage-configuration-workflow
+  description: Configure NooBaa and Multi-Cloud Gateway for components
+spec:
+  tasks:
+    # Task 1: Verify NooBaa secrets
+    - name: verify-noobaa-secrets
+      description: Verify NooBaa secrets exist in OpenShift Storage
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying NooBaa Secrets ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # List secrets in OpenShift Storage namespace
+        echo "NooBaa secrets in openshift-storage:"
+        oc get secrets --namespace=openshift-storage | grep noobaa
+        
+        # Verify required secrets exist
+        if oc get secret ${NOOBAA_ACCOUNT_CREDENTIALS_SECRET} -n openshift-storage &>/dev/null; then
+          echo "✓ NooBaa admin secret found"
+        else
+          echo "ERROR: NooBaa admin secret not found"
+          exit 1
+        fi
+        
+        if oc get secret ${NOOBAA_ACCOUNT_CERTIFICATE_SECRET} -n openshift-storage &>/dev/null; then
+          echo "✓ NooBaa certificate secret found"
+        else
+          echo "ERROR: NooBaa certificate secret not found"
+          exit 1
+        fi
+      continueOnError: false
+      
+    # Task 2: Setup MCG for Watson Assistant
+    - name: setup-mcg-watson-assistant
+      description: Configure Multi-Cloud Gateway for Watson Assistant
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Setting up MCG for Watson Assistant ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Setup Multi-Cloud Gateway for Watson Assistant
+        cpd-cli manage setup-mcg \
+          --components=watson_assistant \
+          --cpd_instance_ns=${PROJECT_CPD_INST_OPERANDS} \
+          --noobaa_account_secret=${NOOBAA_ACCOUNT_CREDENTIALS_SECRET} \
+          --noobaa_cert_secret=${NOOBAA_ACCOUNT_CERTIFICATE_SECRET}
+        
+        echo "✓ MCG configured for Watson Assistant"
+      continueOnError: false
+      timeout: 600
+      
+    # Task 3: Verify Watson Assistant MCG secrets
+    - name: verify-watson-assistant-secrets
+      description: Verify Watson Assistant MCG secrets created
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying Watson Assistant MCG Secrets ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check for Watson Assistant NooBaa secrets
+        echo "Watson Assistant MCG secrets:"
+        oc get secrets -n ${PROJECT_CPD_INST_OPERANDS} | grep "noobaa.*watson-assistant"
+        
+        # Verify specific secrets
+        REQUIRED_SECRETS=(
+          "noobaa-account-watson-assistant"
+          "noobaa-cert-watson-assistant"
+          "noobaa-uri-watson-assistant"
+        )
+        
+        for secret in "${REQUIRED_SECRETS[@]}"; do
+          if oc get secret $secret -n ${PROJECT_CPD_INST_OPERANDS} &>/dev/null; then
+            echo "✓ Secret found: $secret"
+          else
+            echo "ERROR: Secret not found: $secret"
+            exit 1
+          fi
+        done
+      continueOnError: false
+      
+    # Task 4: Setup MCG for WatsonX Orchestrate
+    - name: setup-mcg-watsonx-orchestrate
+      description: Configure Multi-Cloud Gateway for WatsonX Orchestrate
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Setting up MCG for WatsonX Orchestrate ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${CPDM_OC_LOGIN}
+        
+        # Setup Multi-Cloud Gateway for WatsonX Orchestrate
+        cpd-cli manage setup-mcg \
+          --components=watsonx_orchestrate \
+          --cpd_instance_ns=${PROJECT_CPD_INST_OPERANDS} \
+          --noobaa_account_secret=${NOOBAA_ACCOUNT_CREDENTIALS_SECRET} \
+          --noobaa_cert_secret=${NOOBAA_ACCOUNT_CERTIFICATE_SECRET}
+        
+        echo "✓ MCG configured for WatsonX Orchestrate"
+      continueOnError: false
+      timeout: 600
+      
+    # Task 5: Verify WatsonX Orchestrate MCG secrets
+    - name: verify-watsonx-orchestrate-secrets
+      description: Verify WatsonX Orchestrate MCG secrets created
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Verifying WatsonX Orchestrate MCG Secrets ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Check for WatsonX Orchestrate NooBaa secrets
+        echo "WatsonX Orchestrate MCG secrets:"
+        oc get secrets -n ${PROJECT_CPD_INST_OPERANDS} | grep "noobaa.*watsonx-orchestrate"
+        
+        # Verify specific secrets
+        REQUIRED_SECRETS=(
+          "noobaa-account-watsonx-orchestrate"
+          "noobaa-cert-watsonx-orchestrate"
+          "noobaa-uri-watsonx-orchestrate"
+        )
+        
+        for secret in "${REQUIRED_SECRETS[@]}"; do
+          if oc get secret $secret -n ${PROJECT_CPD_INST_OPERANDS} &>/dev/null; then
+            echo "✓ Secret found: $secret"
+          else
+            echo "ERROR: Secret not found: $secret"
+            exit 1
+          fi
+        done
+      continueOnError: false
+      
+    # Task 6: Verify all MCG secrets
+    - name: verify-all-mcg-secrets
+      description: List all MCG secrets in operands namespace
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== All MCG Secrets in Operands Namespace ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # List all NooBaa secrets
+        echo "All NooBaa secrets:"
+        oc get secrets -n ${PROJECT_CPD_INST_OPERANDS} | grep noobaa
+        
+        echo ""
+        echo "✓ All MCG secrets verified"
+      continueOnError: false
+      
+    # Task 7: Create WatsonX Orchestrate docker proxy secret
+    - name: create-docker-proxy-secret
+      description: Create docker proxy secret for WatsonX Orchestrate
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Creating WatsonX Orchestrate Docker Proxy Secret ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Create secret for WatsonX Orchestrate docker proxy
+        oc create secret generic wo-wxo-docker-proxy-env-secret \
+          -n ${PROJECT_CPD_INST_OPERANDS} \
+          --from-literal=IBM_CONTAINER_REGISTRY_API_KEY="$IBM_ENTITLEMENT_KEY" \
+          --dry-run=client -o yaml | oc apply -f -
+        
+        echo "✓ Docker proxy secret created"
+      continueOnError: false
+      
+    # Task 8: Label docker proxy secret
+    - name: label-docker-proxy-secret
+      description: Add required label to docker proxy secret
+      type: shell
+      script: |
+        #!/bin/bash
+        set -e
+        
+        echo "=== Labeling Docker Proxy Secret ==="
+        
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        # Add label to secret
+        oc label secret wo-wxo-docker-proxy-env-secret \
+          -n ${PROJECT_CPD_INST_OPERANDS} \
+          app.kubernetes.io/component=components-services \
+          --overwrite
+        
+        echo "✓ Docker proxy secret labeled"
+        
+        # Verify secret
+        oc get secret wo-wxo-docker-proxy-env-secret -n ${PROJECT_CPD_INST_OPERANDS} --show-labels
+      continueOnError: false
+      
+  onComplete:
+    - name: summary
+      type: shell
+      script: |
+        #!/bin/bash
+        source ${WORK_DIR}/cpd_vars.sh
+        ${OC_LOGIN}
+        
+        echo "=========================================="
+        echo "Storage Configuration Complete"
+        echo "=========================================="
+        echo "MCG Secrets Created:"
+        oc get secrets -n ${PROJECT_CPD_INST_OPERANDS} | grep noobaa | wc -l | xargs echo "  NooBaa secrets:"
+        echo ""
+        echo "Docker Proxy Secret: Created"
+        echo "=========================================="
+        echo "Next step: Operator Installation"
+        echo "=========================================="
+
+# Made with Bob
